@@ -16,18 +16,12 @@ already brought up is disturbed. The reset controller follows the HiSilicon
 encoding (id = offset << 16 | bit, assert sets, deassert clears) and the
 dts cells are decoded by the of_xlate callback.
 
-The SDIO2 gate (PERI_CRG163 at 0x28c) is programmed explicitly: it feeds the
-on-board SDIO Wi-Fi/BT slot and U-Boot leaves it off, so the mmc controller
-owning that slot reads a zero version register and never probes unless
-Linux opens the gate and releases the reset itself.
-
 Signed-off-by: rmoyulong <rmoyulong@users.noreply.github.com>
 ---
-
  drivers/clk/hisilicon/Kconfig           |   7 +
  drivers/clk/hisilicon/Makefile          |   1 +
- drivers/clk/hisilicon/crg-gk6323v100c.c | 312 ++++++++++++++++++++++++
- 3 files changed, 320 insertions(+)
+ drivers/clk/hisilicon/crg-gk6323v100c.c | 262 ++++++++++++++++++++++++
+ 3 files changed, 270 insertions(+)
  create mode 100644 drivers/clk/hisilicon/crg-gk6323v100c.c
 
 --- a/drivers/clk/hisilicon/Kconfig
@@ -52,7 +46,7 @@ Signed-off-by: rmoyulong <rmoyulong@users.noreply.github.com>
 +obj-$(CONFIG_COMMON_CLK_GK6323V100C)	+= crg-gk6323v100c.o
 --- /dev/null
 +++ b/drivers/clk/hisilicon/crg-gk6323v100c.c
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,262 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * 国科微 GK6323V100C —— CRG 门控 + 复位控制器
@@ -205,49 +199,6 @@ Signed-off-by: rmoyulong <rmoyulong@users.noreply.github.com>
 +	.status   = gk_reset_status,
 +};
 +
-+/*
-+ * SDIO2（PERI_CRG163 @0x28c）：板载 UWE5621DS 无线模块所在的 SDIO 槽。
-+ *
-+ * eMMC / USB / FEMAC 一路由 U-Boot 预先开好时钟，靠 clk_ignore_unused 续着；
-+ * 这一路 U-Boot 完全不碰，必须由内核自己开：CIU 功能时钟与分频未编程时，
-+ * dw_mshc（0xf9c40000）读回的 Version ID 是 0x0000，所有命令超时，
-+ * 表现为没有 wlan0 / hci0。
-+ *
-+ * 取值与原厂 Hi3798MV310 BSP 的
-+ *   CLK(PERI_CRG163_SDIO2, 0x77703, 0x32103, BIT(4))
-+ * 完全一致：
-+ *   bit17 = SDIO 时钟门
-+ *   bit1  = CIU 时钟
-+ *   bit0  = BIU/AHB 时钟
-+ *   bit8  = 分频选择（码 1 → 50MHz，枚举阶段由 dw_mshc 再分频到 400kHz）
-+ *   bit4  = 复位（高有效），由掩码保留、此处显式脉冲一次
-+ * 掩码 0x77703 之外的位一律不动。
-+ */
-+#define GK_CRG_SDIO2_REG	0x28c
-+#define GK_CRG_SDIO2_ENABLE	0x32103
-+#define GK_CRG_SDIO2_MASK	0x77703
-+#define GK_CRG_SDIO2_RST_BIT	4
-+
-+static void gk_crg_init_sdio2(void __iomem *base)
-+{
-+	u32 val;
-+
-+	/* 编程时钟门与分频期间先按住复位 */
-+	val = readl_relaxed(base + GK_CRG_SDIO2_REG);
-+	writel_relaxed(val | BIT(GK_CRG_SDIO2_RST_BIT), base + GK_CRG_SDIO2_REG);
-+
-+	val = readl_relaxed(base + GK_CRG_SDIO2_REG);
-+	val &= ~GK_CRG_SDIO2_MASK;
-+	val |= GK_CRG_SDIO2_ENABLE;
-+	writel_relaxed(val, base + GK_CRG_SDIO2_REG);
-+	mdelay(2);
-+
-+	/* 放开复位，等控制器稳定，再交给 dw_mshc 去 probe mmc1 */
-+	val = readl_relaxed(base + GK_CRG_SDIO2_REG);
-+	writel_relaxed(val & ~BIT(GK_CRG_SDIO2_RST_BIT), base + GK_CRG_SDIO2_REG);
-+	mdelay(2);
-+}
-+
 +static int gk_crg_probe(struct platform_device *pdev)
 +{
 +	struct device *dev = &pdev->dev;
@@ -291,14 +242,7 @@ Signed-off-by: rmoyulong <rmoyulong@users.noreply.github.com>
 +	udelay(100); /* USB/EHCI PHY PLL 锁定时间 */
 +
 +	/*
-+	 * 3) 打开 SDIO2（PERI_CRG163 @0x28c）的时钟门与分频：板载
-+	 *    UWE5621DS 无线模块挂在 0xf9c40000 的 mmc1 上，这一路
-+	 *    U-Boot 从不初始化，不主动开时钟门就会 Version ID 0x0000。
-+	 */
-+	gk_crg_init_sdio2(priv->base);
-+
-+	/*
-+	 * 4) FEPHY 复位不再由本驱动做：dts 已给 femac 补上
++	 * 3) FEPHY 复位不再由本驱动做：dts 已给 femac 补上
 +	 *      resets = <&cru 0xd0 3>, <&cru 0x388 4>;
 +	 *      reset-names = "mac", "phy";
 +	 *    hisi_femac 会按 hisilicon,phy-reset-delays-us
